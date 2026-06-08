@@ -1,30 +1,40 @@
 # GalaxySSL
 
-GalaxySSL is a local, GPU-first computer vision project for learning galaxy morphology from `Galaxy10_DECals.h5`.
+GalaxySSL is a local research project for studying self-supervised representation learning on galaxy morphology images. It uses Galaxy10 DECaLS to compare a supervised ResNet-18 baseline against a SimCLR-pretrained encoder under limited-label fine-tuning.
 
-The project compares a supervised ResNet-18 baseline against a self-supervised SimCLR encoder that is fine-tuned with limited labels. It also includes embedding visualization, nearest-neighbor retrieval, and inference on external galaxy images.
+The central question is:
 
-## Highlights
+> Can self-supervised pretraining learn morphology-aware galaxy representations that improve downstream classification and retrieval when labeled examples are limited?
 
-- Local training only; no cloud jobs and no pretrained weight downloads.
-- CUDA/GPU is the default execution target.
-- Supervised baseline and SimCLR self-supervised pretraining.
-- Label-efficient fine-tuning at configurable label fractions.
-- Regularized training defaults for better validation performance.
-- Inference mode for single images or image folders.
-- Metrics, checkpoints, embeddings, and plots saved under `outputs/`.
+## Research Scope
 
-## Project Layout
+GalaxySSL is designed as a compact experimental pipeline, not a production classifier. The repository supports:
+
+- supervised baseline training from scratch
+- SimCLR self-supervised pretraining without labels
+- fine-tuning with configurable label fractions
+- frozen-encoder linear probing
+- label-efficiency comparison
+- embedding visualization with UMAP or t-SNE
+- nearest-neighbor morphology retrieval
+- image or folder inference from trained checkpoints
+
+The project trains locally only. No cloud jobs are used, and model weights are initialized with `weights=None`.
+
+## Repository Layout
 
 ```text
 .
-├── data/
-│   ├── Galaxy10_DECals.h5      # local dataset, not committed
-│   └── README.md
-├── train.py                    # training, evaluation, inference, analysis
-├── requirements.txt
-├── .gitignore
-└── README.md
+|-- data/
+|   |-- Galaxy10_DECals.h5      # local dataset, ignored by git
+|   `-- README.md
+|-- docs/
+|   |-- EXPERIMENT_PROTOCOL.md
+|   `-- RESULTS_TEMPLATE.md
+|-- train.py                    # training, evaluation, inference, analysis
+|-- requirements.txt
+|-- .gitignore
+`-- README.md
 ```
 
 ## Dataset
@@ -35,49 +45,88 @@ Place the dataset at:
 data/Galaxy10_DECals.h5
 ```
 
-Expected H5 keys:
+Expected HDF5 keys:
 
 - `images`: RGB images with shape `(17736, 256, 256, 3)`
 - `ans`: integer morphology labels with 10 classes
 
-The dataset file is intentionally ignored by git because it is large and should stay local.
+The dataset file is intentionally excluded from git because it is large.
 
-## Setup
+Generate a dataset and split summary:
 
-Install dependencies:
+```powershell
+python train.py dataset-info --amp
+```
+
+This writes:
+
+```text
+outputs/metrics/dataset_info.json
+```
+
+## Installation
 
 ```powershell
 python -m pip install -r requirements.txt
 ```
 
-Check that CUDA is available and the dataset can be read:
+Verify CUDA and dataset loading:
 
 ```powershell
 python train.py dry-run --batch-size 8 --image-size 64 --max-train-samples 16 --max-eval-samples 16 --preload-debug-splits --amp
 ```
 
+## Experimental Design
+
+Recommended label fractions:
+
+- `0.1`: limited-label setting
+- `0.25`: moderate-label setting
+- `1.0`: full-label setting
+
+Recommended comparisons:
+
+| Experiment | Encoder Initialization | Encoder During Training | Labels |
+| --- | --- | --- | --- |
+| Supervised baseline | Random | Trainable | 10%, 25%, 100% |
+| SimCLR linear probe | SimCLR | Frozen | 10%, 25%, 100% |
+| SimCLR fine-tune | SimCLR | Trainable | 10%, 25%, 100% |
+
+Primary metrics:
+
+- test accuracy
+- macro F1
+- weighted F1
+- label-efficiency gap between baseline and SimCLR runs
+
+Qualitative analyses:
+
+- UMAP or t-SNE embedding plots
+- nearest-neighbor retrieval grids
+
+See [docs/EXPERIMENT_PROTOCOL.md](docs/EXPERIMENT_PROTOCOL.md) for the full protocol.
+
 ## Training Defaults
 
-The script is tuned for local GPU training:
+The script is GPU-first:
 
 - `--device cuda`
 - `--image-size 128`
 - `--batch-size 32`
 - `--workers 0`
 - pinned memory enabled for CUDA
-- ResNet-18 initialized with `weights=None`
 
-Regularization defaults:
+Regularization defaults are selected to reduce overfitting:
 
 - strong crop, flip, rotation, color, and random-erasing augmentation
 - dropout `0.3`
 - label smoothing `0.05`
 - mixup `0.2`
 - weight decay `1e-3`
-- cosine LR scheduler with `--min-lr 1e-5`
+- cosine learning-rate schedule with `--min-lr 1e-5`
 - early stopping patience `8`
 
-## Recommended Pipeline
+## Reproducible Pipeline
 
 Run commands one at a time.
 
@@ -95,7 +144,15 @@ python train.py supervised --epochs 80 --label-frac 1.0 --amp --tta
 python train.py simclr --epochs 100 --batch-size 64 --amp
 ```
 
-### 3. Fine-Tuning
+### 3. Linear Probes
+
+```powershell
+python train.py finetune --epochs 40 --label-frac 0.1 --freeze-encoder --balanced --amp --tta
+python train.py finetune --epochs 40 --label-frac 0.25 --freeze-encoder --balanced --amp --tta
+python train.py finetune --epochs 60 --label-frac 1.0 --freeze-encoder --amp --tta
+```
+
+### 4. SimCLR Fine-Tuning
 
 ```powershell
 python train.py finetune --epochs 60 --label-frac 0.1 --balanced --amp --tta
@@ -103,23 +160,21 @@ python train.py finetune --epochs 60 --label-frac 0.25 --balanced --amp --tta
 python train.py finetune --epochs 80 --label-frac 1.0 --amp --tta
 ```
 
-### 4. Linear Probe
-
-Use this to evaluate representation quality with the encoder frozen:
-
-```powershell
-python train.py finetune --epochs 40 --label-frac 0.1 --freeze-encoder --balanced --amp --tta
-```
-
-### 5. Compare Runs
+### 5. Compare Results
 
 ```powershell
 python train.py compare
 ```
 
-## Analysis Outputs
+The comparison file includes validation accuracy, test accuracy, macro F1, and weighted F1:
 
-Create a 2D embedding plot:
+```text
+outputs/metrics/comparison.csv
+```
+
+## Representation Analysis
+
+Create a 2D embedding visualization:
 
 ```powershell
 python train.py embed --model-checkpoint outputs/checkpoints/finetune_frac_1.pt
@@ -133,13 +188,13 @@ python train.py neighbors --model-checkpoint outputs/checkpoints/finetune_frac_1
 
 ## Inference
 
-Run inference on a single image:
+Single image:
 
 ```powershell
 python train.py infer --model-checkpoint outputs/checkpoints/finetune_frac_1.pt --input path\to\galaxy.jpg --amp --tta
 ```
 
-Run inference on a folder:
+Folder:
 
 ```powershell
 python train.py infer --model-checkpoint outputs/checkpoints/finetune_frac_1.pt --input path\to\images --output outputs/inference/predictions.csv --amp --tta
@@ -147,31 +202,26 @@ python train.py infer --model-checkpoint outputs/checkpoints/finetune_frac_1.pt 
 
 The inference CSV includes the predicted class, confidence, and top-k class probabilities.
 
-## Useful Controls
-
-- `--resume outputs/checkpoints/<run>_last.pt`: resume an interrupted run.
-- `--eval-every 5`: validate less often.
-- `--patience 3`: stop after 3 validation checks without improvement.
-- `--balanced`: use balanced class sampling.
-- `--aug light`: reduce augmentation strength.
-- `--mixup-alpha 0`: disable mixup.
-- `--label-smoothing 0`: disable label smoothing.
-- `--scheduler none`: disable cosine scheduling.
-- `--device cpu`: force CPU only for debugging.
-
 ## Outputs
 
-Generated artifacts are written to `outputs/`:
+Generated artifacts are written under `outputs/`:
 
 - `outputs/checkpoints/`: model checkpoints
 - `outputs/metrics/`: JSON and CSV metrics
-- `outputs/splits/`: train, validation, and test splits
+- `outputs/splits/`: train, validation, and test split indices
 - `outputs/embeddings/`: saved embedding arrays
-- `outputs/figures/`: UMAP or t-SNE and retrieval figures
-- `outputs/inference/`: prediction CSV files
+- `outputs/figures/`: embedding and retrieval figures
+- `outputs/inference/`: inference CSV files
 
-These files are ignored by git.
+Each classification metrics JSON includes run arguments, class names, training history, and final test metrics.
 
-## Notes
+## Reporting Results
 
-Do not invent results. Use the generated metrics files to report accuracy, compare label fractions, and evaluate whether SimCLR improves label efficiency.
+Use [docs/RESULTS_TEMPLATE.md](docs/RESULTS_TEMPLATE.md) to summarize completed experiments. Do not invent numbers. Report only values produced by `outputs/metrics/*.json` and `outputs/metrics/comparison.csv`.
+
+## Limitations
+
+- Galaxy10 labels are hard class labels; real galaxy morphology is often ambiguous or multi-label.
+- Results depend on local GPU hardware, random seed, and training budget.
+- The dataset is small enough for rapid experimentation, but conclusions should be treated as exploratory.
+- External image inference assumes images are visually similar to the Galaxy10 DECaLS image distribution.

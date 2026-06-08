@@ -555,9 +555,32 @@ def evaluate(model, loader, device, use_amp: bool = False, use_tta: bool = False
     }
 
 
+def serializable_args(args):
+    payload = {}
+    for key, value in vars(args).items():
+        payload[key] = str(value) if isinstance(value, Path) else value
+    return payload
+
+
 def save_json(path: Path, payload):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def dataset_info(h5_path: Path):
+    with h5py.File(h5_path, "r") as f:
+        labels = f["ans"][:].astype(np.int64)
+        images = f["images"]
+        counts = np.bincount(labels, minlength=NUM_CLASSES)
+        return {
+            "path": str(h5_path),
+            "num_images": int(len(labels)),
+            "image_shape": list(images.shape[1:]),
+            "image_dtype": str(images.dtype),
+            "num_classes": NUM_CLASSES,
+            "class_names": CLASS_NAMES,
+            "class_counts": {CLASS_NAMES[i]: int(counts[i]) for i in range(NUM_CLASSES)},
+        }
 
 
 def run_supervised(args):
@@ -631,7 +654,17 @@ def run_supervised(args):
     checkpoint = torch.load(best_path if best_path.exists() else last_path, map_location=device, weights_only=False)
     model.load_state_dict(checkpoint["model"])
     test_metrics = evaluate(model, test_loader, device, use_amp, args.tta)
-    save_json(OUT_DIR / "metrics" / f"{run_name}.json", {"history": history, "test": test_metrics})
+    save_json(
+        OUT_DIR / "metrics" / f"{run_name}.json",
+        {
+            "run_name": run_name,
+            "command": "supervised",
+            "args": serializable_args(args),
+            "class_names": CLASS_NAMES,
+            "history": history,
+            "test": test_metrics,
+        },
+    )
     print(f"saved {best_path}")
     print(json.dumps({"test_accuracy": test_metrics["accuracy"]}))
 
@@ -694,7 +727,15 @@ def run_simclr(args):
             scheduler.step()
         save_checkpoint(full_path, model, optimizer, epoch, args, row, scheduler, {"history": history})
         save_checkpoint(encoder_path, model.encoder, None, epoch, args, row, None, {"history": history})
-    save_json(OUT_DIR / "metrics" / "simclr_pretrain.json", {"history": history})
+    save_json(
+        OUT_DIR / "metrics" / "simclr_pretrain.json",
+        {
+            "run_name": "simclr_pretrain",
+            "command": "simclr",
+            "args": serializable_args(args),
+            "history": history,
+        },
+    )
     print(f"saved {encoder_path}")
 
 
@@ -779,7 +820,17 @@ def run_finetune(args):
     checkpoint = torch.load(best_path if best_path.exists() else last_path, map_location=device, weights_only=False)
     model.load_state_dict(checkpoint["model"])
     test_metrics = evaluate(model, test_loader, device, use_amp, args.tta)
-    save_json(OUT_DIR / "metrics" / f"{run_name}.json", {"history": history, "test": test_metrics})
+    save_json(
+        OUT_DIR / "metrics" / f"{run_name}.json",
+        {
+            "run_name": run_name,
+            "command": "finetune",
+            "args": serializable_args(args),
+            "class_names": CLASS_NAMES,
+            "history": history,
+            "test": test_metrics,
+        },
+    )
     print(f"saved {best_path}")
     print(json.dumps({"test_accuracy": test_metrics["accuracy"]}))
 
@@ -907,6 +958,8 @@ def run_compare(args):
             {
                 "run": path.stem,
                 "test_accuracy": test.get("accuracy"),
+                "test_macro_f1": test.get("report", {}).get("macro avg", {}).get("f1-score"),
+                "test_weighted_f1": test.get("report", {}).get("weighted avg", {}).get("f1-score"),
                 "best_val_accuracy": max(val_scores, default=None),
             }
         )
@@ -916,11 +969,30 @@ def run_compare(args):
         return
 
     out_path = OUT_DIR / "metrics" / "comparison.csv"
-    lines = ["run,best_val_accuracy,test_accuracy"]
+    lines = ["run,best_val_accuracy,test_accuracy,test_macro_f1,test_weighted_f1"]
     for row in rows:
-        lines.append(f"{row['run']},{row['best_val_accuracy']},{row['test_accuracy']}")
+        lines.append(
+            f"{row['run']},{row['best_val_accuracy']},{row['test_accuracy']},"
+            f"{row['test_macro_f1']},{row['test_weighted_f1']}"
+        )
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(out_path.read_text(encoding="utf-8"))
+
+
+def run_dataset_info(args):
+    info = dataset_info(args.data)
+    train_idx, val_idx, test_idx = make_splits(args.data, args.seed)
+    split_summary = {
+        "seed": args.seed,
+        "train": int(len(train_idx)),
+        "val": int(len(val_idx)),
+        "test": int(len(test_idx)),
+    }
+    payload = {"dataset": info, "split": split_summary}
+    out_path = OUT_DIR / "metrics" / "dataset_info.json"
+    save_json(out_path, payload)
+    print(json.dumps(payload, indent=2))
+    print(f"saved {out_path}")
 
 
 def find_image_paths(input_path: Path):
@@ -1027,7 +1099,17 @@ def parse_args():
     parser = argparse.ArgumentParser(description="Local Galaxy10 DECals supervised and SimCLR training.")
     parser.add_argument(
         "command",
-        choices=["dry-run", "supervised", "simclr", "finetune", "embed", "neighbors", "compare", "infer"],
+        choices=[
+            "dataset-info",
+            "dry-run",
+            "supervised",
+            "simclr",
+            "finetune",
+            "embed",
+            "neighbors",
+            "compare",
+            "infer",
+        ],
     )
     parser.add_argument("--data", type=Path, default=DATA_PATH)
     parser.add_argument("--device", default="cuda")
@@ -1096,7 +1178,9 @@ def main():
         raise ValueError("--mixup-alpha must be >= 0.")
     if not 0.0 <= args.erase_p <= 1.0:
         raise ValueError("--erase-p must be in the range [0, 1].")
-    if args.command == "dry-run":
+    if args.command == "dataset-info":
+        run_dataset_info(args)
+    elif args.command == "dry-run":
         run_dry_run(args)
     elif args.command == "supervised":
         run_supervised(args)
