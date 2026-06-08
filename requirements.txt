@@ -1,0 +1,8 @@
+torch
+torchvision
+h5py
+numpy
+scikit-learn
+matplotlib
+umap-learn
+Pillow

@@ -1,0 +1,11 @@
+outputs/
+__pycache__/
+*.pyc
+.venv/
+venv/
+data/*.h5
+*.pt
+*.pth
+*.ckpt
+.env
+.DS_Store
