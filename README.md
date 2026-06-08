@@ -6,6 +6,8 @@ The central question is:
 
 > Can self-supervised pretraining learn morphology-aware galaxy representations that improve downstream classification and retrieval when labeled examples are limited?
 
+![Galaxy10 DECaLS morphology samples](docs/assets/galaxy10_samples.jpg)
+
 ## Research Scope
 
 GalaxySSL is designed as a compact experimental pipeline, not a production classifier. The repository supports:
@@ -29,6 +31,9 @@ The project trains locally only. No cloud jobs are used, and model weights are i
 |   |-- Galaxy10_DECals.h5      # local dataset, ignored by git
 |   `-- README.md
 |-- docs/
+|   |-- assets/
+|   |   |-- galaxy10_samples.jpg
+|   |   `-- research_pipeline.svg
 |   |-- EXPERIMENT_PROTOCOL.md
 |   `-- RESULTS_TEMPLATE.md
 |-- train.py                    # training, evaluation, inference, analysis
@@ -77,6 +82,8 @@ python train.py dry-run --batch-size 8 --image-size 64 --max-train-samples 16 --
 ```
 
 ## Experimental Design
+
+![GalaxySSL research pipeline](docs/assets/research_pipeline.svg)
 
 Recommended label fractions:
 

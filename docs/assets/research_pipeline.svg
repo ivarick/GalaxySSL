@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="360" viewBox="0 0 1100 360" role="img" aria-labelledby="title desc">
+  <title id="title">GalaxySSL research pipeline</title>
+  <desc id="desc">Diagram showing Galaxy10 images used for supervised training, SimCLR pretraining, fine-tuning, embedding analysis, and nearest-neighbor retrieval.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto">
+      <path d="M2,2 L10,6 L2,10 Z" fill="#334155"/>
+    </marker>
+    <style>
+      .bg { fill: #f8fafc; }
+      .box { fill: #ffffff; stroke: #cbd5e1; stroke-width: 2; rx: 14; }
+      .box2 { fill: #eff6ff; stroke: #93c5fd; stroke-width: 2; rx: 14; }
+      .box3 { fill: #f0fdf4; stroke: #86efac; stroke-width: 2; rx: 14; }
+      .title { font: 700 22px Arial, sans-serif; fill: #0f172a; }
+      .text { font: 400 15px Arial, sans-serif; fill: #334155; }
+      .small { font: 400 13px Arial, sans-serif; fill: #475569; }
+      .arrow { stroke: #334155; stroke-width: 2.4; fill: none; marker-end: url(#arrow); }
+      .dash { stroke: #64748b; stroke-width: 2; fill: none; stroke-dasharray: 7 7; marker-end: url(#arrow); }
+    </style>
+  </defs>
+  <rect class="bg" x="0" y="0" width="1100" height="360"/>
+  <text class="title" x="40" y="44">GalaxySSL Research Pipeline</text>
+  <text class="text" x="40" y="70">Label-efficient galaxy morphology representation learning with supervised and self-supervised objectives.</text>
+
+  <rect class="box" x="40" y="120" width="170" height="110"/>
+  <text class="title" x="70" y="158">Galaxy10</text>
+  <text class="text" x="62" y="186">DECaLS images</text>
+  <text class="small" x="70" y="210">10 morphology labels</text>
+
+  <rect class="box2" x="285" y="80" width="210" height="100"/>
+  <text class="title" x="326" y="118">SimCLR</text>
+  <text class="text" x="316" y="146">unlabeled pretraining</text>
+  <text class="small" x="319" y="168">contrastive encoder</text>
+
+  <rect class="box" x="285" y="220" width="210" height="100"/>
+  <text class="title" x="315" y="258">Supervised</text>
+  <text class="text" x="316" y="286">baseline from scratch</text>
+  <text class="small" x="330" y="308">label fractions</text>
+
+  <rect class="box3" x="570" y="80" width="210" height="100"/>
+  <text class="title" x="613" y="118">Fine-tune</text>
+  <text class="text" x="604" y="146">classifier head + encoder</text>
+  <text class="small" x="615" y="168">10%, 25%, 100%</text>
+
+  <rect class="box3" x="570" y="220" width="210" height="100"/>
+  <text class="title" x="613" y="258">Linear Probe</text>
+  <text class="text" x="604" y="286">frozen SimCLR encoder</text>
+  <text class="small" x="623" y="308">representation test</text>
+
+  <rect class="box" x="860" y="80" width="200" height="100"/>
+  <text class="title" x="900" y="118">Metrics</text>
+  <text class="text" x="897" y="146">accuracy, macro F1</text>
+  <text class="small" x="902" y="168">label efficiency</text>
+
+  <rect class="box" x="860" y="220" width="200" height="100"/>
+  <text class="title" x="904" y="258">Analysis</text>
+  <text class="text" x="895" y="286">UMAP + retrieval</text>
+  <text class="small" x="900" y="308">embedding behavior</text>
+
+  <path class="arrow" d="M210 155 C238 140, 252 130, 285 130"/>
+  <path class="arrow" d="M210 195 C238 218, 252 270, 285 270"/>
+  <path class="arrow" d="M495 130 L570 130"/>
+  <path class="arrow" d="M495 130 C536 146, 536 254, 570 270"/>
+  <path class="arrow" d="M495 270 L570 270"/>
+  <path class="arrow" d="M780 130 L860 130"/>
+  <path class="arrow" d="M780 270 L860 270"/>
+  <path class="dash" d="M960 180 L960 220"/>
+</svg>
