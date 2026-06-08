@@ -5,6 +5,7 @@ import json
 import math
 import random
 import time
+import warnings
 from pathlib import Path
 
 import h5py
@@ -16,7 +17,7 @@ import torchvision.transforms as T
 from sklearn.metrics import accuracy_score, classification_report
 from sklearn.model_selection import train_test_split
 from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
-from torchvision.models import resnet18
+from torchvision.models import resnet18, resnet34
 from PIL import Image
 
 
@@ -38,6 +39,10 @@ CLASS_NAMES = [
 MEAN = [0.485, 0.456, 0.406]
 STD = [0.229, 0.224, 0.225]
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
+DEFAULT_ENCODER_CHECKPOINT = OUT_DIR / "checkpoints" / "simclr_encoder.pt"
+DEFAULT_MODEL_CHECKPOINT = OUT_DIR / "checkpoints" / "finetune_frac_1.pt"
+
+warnings.filterwarnings("ignore", message=".*Torch was not compiled with flash attention.*")
 
 
 def seed_everything(seed: int) -> None:
@@ -317,18 +322,87 @@ def cap_indices(indices, labels, max_samples: int, seed: int):
     return np.sort(chosen)
 
 
-def make_encoder():
-    model = resnet18(weights=None)
-    dim = model.fc.in_features
-    model.fc = nn.Identity()
-    return model, dim
+class CompactViTEncoder(nn.Module):
+    def __init__(
+        self,
+        image_size: int = 128,
+        patch_size: int = 16,
+        embed_dim: int = 192,
+        depth: int = 6,
+        num_heads: int = 6,
+        mlp_ratio: float = 4.0,
+        dropout: float = 0.1,
+    ):
+        super().__init__()
+        if image_size % patch_size != 0:
+            raise ValueError("--image-size must be divisible by --patch-size for compact_vit.")
+        if embed_dim % num_heads != 0:
+            raise ValueError("--vit-dim must be divisible by --vit-heads.")
+
+        grid_size = image_size // patch_size
+        num_patches = grid_size * grid_size
+        self.patch_embed = nn.Conv2d(3, embed_dim, kernel_size=patch_size, stride=patch_size)
+        self.cls_token = nn.Parameter(torch.zeros(1, 1, embed_dim))
+        self.pos_embed = nn.Parameter(torch.zeros(1, num_patches + 1, embed_dim))
+        self.pos_drop = nn.Dropout(dropout)
+        layer = nn.TransformerEncoderLayer(
+            d_model=embed_dim,
+            nhead=num_heads,
+            dim_feedforward=int(embed_dim * mlp_ratio),
+            dropout=dropout,
+            activation="gelu",
+            batch_first=True,
+        )
+        self.blocks = nn.TransformerEncoder(layer, num_layers=depth)
+        self.norm = nn.LayerNorm(embed_dim)
+        self._init_weights()
+
+    def _init_weights(self):
+        nn.init.trunc_normal_(self.cls_token, std=0.02)
+        nn.init.trunc_normal_(self.pos_embed, std=0.02)
+        nn.init.trunc_normal_(self.patch_embed.weight, std=0.02)
+        if self.patch_embed.bias is not None:
+            nn.init.zeros_(self.patch_embed.bias)
+
+    def forward(self, x):
+        x = self.patch_embed(x).flatten(2).transpose(1, 2)
+        cls = self.cls_token.expand(x.size(0), -1, -1)
+        x = torch.cat([cls, x], dim=1)
+        x = self.pos_drop(x + self.pos_embed)
+        x = self.blocks(x)
+        return self.norm(x[:, 0])
+
+
+def make_encoder(args):
+    if args.model == "resnet18":
+        model = resnet18(weights=None)
+        dim = model.fc.in_features
+        model.fc = nn.Identity()
+        return model, dim
+    if args.model == "resnet34":
+        model = resnet34(weights=None)
+        dim = model.fc.in_features
+        model.fc = nn.Identity()
+        return model, dim
+    if args.model == "compact_vit":
+        model = CompactViTEncoder(
+            image_size=args.image_size,
+            patch_size=args.patch_size,
+            embed_dim=args.vit_dim,
+            depth=args.vit_depth,
+            num_heads=args.vit_heads,
+            mlp_ratio=args.vit_mlp_ratio,
+            dropout=args.vit_dropout,
+        )
+        return model, args.vit_dim
+    raise ValueError(f"Unknown model: {args.model}")
 
 
 class Classifier(nn.Module):
-    def __init__(self, num_classes=NUM_CLASSES, dropout: float = 0.3):
+    def __init__(self, args, num_classes=NUM_CLASSES):
         super().__init__()
-        self.encoder, dim = make_encoder()
-        self.dropout = nn.Dropout(p=dropout)
+        self.encoder, dim = make_encoder(args)
+        self.dropout = nn.Dropout(p=args.dropout)
         self.head = nn.Linear(dim, num_classes)
 
     def forward(self, x):
@@ -336,13 +410,13 @@ class Classifier(nn.Module):
 
 
 class SimCLR(nn.Module):
-    def __init__(self, projection_dim=128):
+    def __init__(self, args):
         super().__init__()
-        self.encoder, dim = make_encoder()
+        self.encoder, dim = make_encoder(args)
         self.projector = nn.Sequential(
             nn.Linear(dim, dim),
             nn.ReLU(inplace=True),
-            nn.Linear(dim, projection_dim),
+            nn.Linear(dim, args.projection_dim),
         )
 
     def forward(self, x):
@@ -562,6 +636,54 @@ def serializable_args(args):
     return payload
 
 
+def model_suffix(args):
+    return "" if args.model == "resnet18" else f"_{args.model}"
+
+
+def supervised_run_name(args):
+    return f"supervised{model_suffix(args)}_frac_{args.label_frac:g}"
+
+
+def finetune_run_name(args):
+    return f"finetune{model_suffix(args)}_frac_{args.label_frac:g}"
+
+
+def simclr_checkpoint_paths(args):
+    if args.model == "resnet18":
+        return (
+            OUT_DIR / "checkpoints" / "simclr.pt",
+            OUT_DIR / "checkpoints" / "simclr_encoder.pt",
+        )
+    return (
+        OUT_DIR / "checkpoints" / f"simclr_{args.model}.pt",
+        OUT_DIR / "checkpoints" / f"simclr_{args.model}_encoder.pt",
+    )
+
+
+def resolve_default_checkpoint_paths(args):
+    if args.model != "resnet18" and args.encoder_checkpoint == DEFAULT_ENCODER_CHECKPOINT:
+        _, args.encoder_checkpoint = simclr_checkpoint_paths(args)
+    if args.model != "resnet18" and args.model_checkpoint == DEFAULT_MODEL_CHECKPOINT:
+        args.model_checkpoint = OUT_DIR / "checkpoints" / f"finetune_{args.model}_frac_1.pt"
+
+
+def apply_model_config_from_checkpoint(args, checkpoint):
+    checkpoint_args = checkpoint.get("args", {})
+    for key in [
+        "model",
+        "image_size",
+        "patch_size",
+        "vit_dim",
+        "vit_depth",
+        "vit_heads",
+        "vit_mlp_ratio",
+        "vit_dropout",
+        "dropout",
+    ]:
+        if key in checkpoint_args:
+            setattr(args, key, checkpoint_args[key])
+
+
 def save_json(path: Path, payload):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -587,13 +709,13 @@ def run_supervised(args):
     seed_everything(args.seed)
     device = configure_device_args(args)
     train_loader, val_loader, test_loader = loaders(args, "supervised", args.label_frac)
-    model = Classifier(dropout=args.dropout).to(device)
+    model = Classifier(args).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = make_scheduler(args, optimizer)
     use_amp = amp_is_enabled(args, device)
     scaler = make_grad_scaler(use_amp)
 
-    run_name = f"supervised_frac_{args.label_frac:g}"
+    run_name = supervised_run_name(args)
     best_acc = -math.inf
     history = []
     start_epoch = 1
@@ -673,16 +795,15 @@ def run_simclr(args):
     seed_everything(args.seed)
     device = configure_device_args(args)
     train_loader, _, _ = loaders(args, "simclr", 1.0)
-    model = SimCLR(args.projection_dim).to(device)
+    model = SimCLR(args).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = make_scheduler(args, optimizer)
     use_amp = amp_is_enabled(args, device)
     scaler = make_grad_scaler(use_amp)
     history = []
     start_epoch = 1
-    full_path = OUT_DIR / "checkpoints" / "simclr.pt"
-    encoder_path = OUT_DIR / "checkpoints" / "simclr_encoder.pt"
-    csv_path = OUT_DIR / "metrics" / "simclr_pretrain.csv"
+    full_path, encoder_path = simclr_checkpoint_paths(args)
+    csv_path = OUT_DIR / "metrics" / f"simclr{model_suffix(args)}_pretrain.csv"
 
     if args.resume:
         checkpoint = load_checkpoint(args.resume, model, optimizer, scheduler, device)
@@ -728,9 +849,9 @@ def run_simclr(args):
         save_checkpoint(full_path, model, optimizer, epoch, args, row, scheduler, {"history": history})
         save_checkpoint(encoder_path, model.encoder, None, epoch, args, row, None, {"history": history})
     save_json(
-        OUT_DIR / "metrics" / "simclr_pretrain.json",
+        OUT_DIR / "metrics" / f"simclr{model_suffix(args)}_pretrain.json",
         {
-            "run_name": "simclr_pretrain",
+            "run_name": f"simclr{model_suffix(args)}_pretrain",
             "command": "simclr",
             "args": serializable_args(args),
             "history": history,
@@ -743,7 +864,7 @@ def run_finetune(args):
     seed_everything(args.seed)
     device = configure_device_args(args)
     train_loader, val_loader, test_loader = loaders(args, "finetune", args.label_frac)
-    model = Classifier(dropout=args.dropout).to(device)
+    model = Classifier(args).to(device)
     if not args.resume:
         ckpt = torch.load(args.encoder_checkpoint, map_location=device, weights_only=False)
         state = ckpt["model"]
@@ -759,7 +880,7 @@ def run_finetune(args):
     use_amp = amp_is_enabled(args, device)
     scaler = make_grad_scaler(use_amp)
 
-    run_name = f"finetune_frac_{args.label_frac:g}"
+    run_name = finetune_run_name(args)
     best_acc = -math.inf
     history = []
     start_epoch = 1
@@ -839,9 +960,10 @@ def run_finetune(args):
 def collect_embeddings(args):
     seed_everything(args.seed)
     device = configure_device_args(args)
-    _, _, test_loader = loaders(args, "embed", 1.0)
-    model = Classifier(dropout=args.dropout).to(device)
     ckpt = torch.load(args.model_checkpoint, map_location=device, weights_only=False)
+    apply_model_config_from_checkpoint(args, ckpt)
+    _, _, test_loader = loaders(args, "embed", 1.0)
+    model = Classifier(args).to(device)
     model.load_state_dict(ckpt["model"])
     model.eval()
 
@@ -945,9 +1067,10 @@ def run_compare(args):
     rows = []
     metrics_dir = OUT_DIR / "metrics"
     for path in sorted(metrics_dir.glob("*.json")):
-        if path.name == "simclr_pretrain.json":
+        if path.stem.startswith("simclr") and path.stem.endswith("pretrain"):
             continue
         payload = json.loads(path.read_text(encoding="utf-8"))
+        run_args = payload.get("args", {})
         test = payload.get("test", {})
         val_scores = [
             r.get("val_accuracy")
@@ -957,6 +1080,9 @@ def run_compare(args):
         rows.append(
             {
                 "run": path.stem,
+                "command": payload.get("command"),
+                "model": run_args.get("model", "resnet18"),
+                "label_frac": run_args.get("label_frac"),
                 "test_accuracy": test.get("accuracy"),
                 "test_macro_f1": test.get("report", {}).get("macro avg", {}).get("f1-score"),
                 "test_weighted_f1": test.get("report", {}).get("weighted avg", {}).get("f1-score"),
@@ -969,10 +1095,11 @@ def run_compare(args):
         return
 
     out_path = OUT_DIR / "metrics" / "comparison.csv"
-    lines = ["run,best_val_accuracy,test_accuracy,test_macro_f1,test_weighted_f1"]
+    lines = ["run,command,model,label_frac,best_val_accuracy,test_accuracy,test_macro_f1,test_weighted_f1"]
     for row in rows:
         lines.append(
-            f"{row['run']},{row['best_val_accuracy']},{row['test_accuracy']},"
+            f"{row['run']},{row['command']},{row['model']},{row['label_frac']},"
+            f"{row['best_val_accuracy']},{row['test_accuracy']},"
             f"{row['test_macro_f1']},{row['test_weighted_f1']}"
         )
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -1019,8 +1146,9 @@ def run_infer(args):
 
     device = configure_device_args(args)
     use_amp = amp_is_enabled(args, device)
-    model = Classifier(dropout=args.dropout).to(device)
     checkpoint = torch.load(args.model_checkpoint, map_location=device, weights_only=False)
+    apply_model_config_from_checkpoint(args, checkpoint)
+    model = Classifier(args).to(device)
     model.load_state_dict(checkpoint["model"])
     model.eval()
 
@@ -1072,7 +1200,7 @@ def run_dry_run(args):
     if args.max_eval_samples <= 0:
         args.max_eval_samples = args.batch_size
     train_loader, val_loader, _ = loaders(args, "supervised", args.label_frac)
-    model = Classifier(dropout=args.dropout).to(device)
+    model = Classifier(args).to(device)
     images, labels, indices = next(iter(train_loader))
     images = images.to(device)
     labels = labels.to(device)
@@ -1113,6 +1241,7 @@ def parse_args():
     )
     parser.add_argument("--data", type=Path, default=DATA_PATH)
     parser.add_argument("--device", default="cuda")
+    parser.add_argument("--model", choices=["resnet18", "resnet34", "compact_vit"], default="resnet18")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--batch-size", type=int, default=32)
@@ -1145,6 +1274,12 @@ def parse_args():
     parser.add_argument("--aug", choices=["none", "light", "strong"], default="strong", help="Supervised training augmentation strength.")
     parser.add_argument("--erase-p", type=float, default=0.1, help="Random erasing probability for strong augmentation.")
     parser.add_argument("--dropout", type=float, default=0.3, help="Classifier dropout probability.")
+    parser.add_argument("--patch-size", type=int, default=16, help="Patch size for compact_vit.")
+    parser.add_argument("--vit-dim", type=int, default=192, help="Embedding dimension for compact_vit.")
+    parser.add_argument("--vit-depth", type=int, default=6, help="Transformer encoder depth for compact_vit.")
+    parser.add_argument("--vit-heads", type=int, default=6, help="Attention heads for compact_vit.")
+    parser.add_argument("--vit-mlp-ratio", type=float, default=4.0, help="MLP expansion ratio for compact_vit.")
+    parser.add_argument("--vit-dropout", type=float, default=0.1, help="Transformer dropout for compact_vit.")
     parser.add_argument("--label-smoothing", type=float, default=0.05, help="Cross-entropy label smoothing.")
     parser.add_argument("--mixup-alpha", type=float, default=0.2, help="Mixup alpha for supervised/fine-tune training. 0 disables it.")
     parser.add_argument("--tta", action="store_true", help="Use rotation/flip test-time augmentation for final test and inference.")
@@ -1178,6 +1313,19 @@ def main():
         raise ValueError("--mixup-alpha must be >= 0.")
     if not 0.0 <= args.erase_p <= 1.0:
         raise ValueError("--erase-p must be in the range [0, 1].")
+    if args.patch_size <= 0:
+        raise ValueError("--patch-size must be positive.")
+    if args.vit_depth <= 0:
+        raise ValueError("--vit-depth must be positive.")
+    if args.vit_heads <= 0:
+        raise ValueError("--vit-heads must be positive.")
+    if args.vit_dim <= 0:
+        raise ValueError("--vit-dim must be positive.")
+    if args.model == "compact_vit" and args.image_size % args.patch_size != 0:
+        raise ValueError("--image-size must be divisible by --patch-size for compact_vit.")
+    if args.model == "compact_vit" and args.vit_dim % args.vit_heads != 0:
+        raise ValueError("--vit-dim must be divisible by --vit-heads for compact_vit.")
+    resolve_default_checkpoint_paths(args)
     if args.command == "dataset-info":
         run_dataset_info(args)
     elif args.command == "dry-run":

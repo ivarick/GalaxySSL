@@ -1,6 +1,6 @@
 # GalaxySSL
 
-GalaxySSL is a local research project for studying self-supervised representation learning on galaxy morphology images. It uses Galaxy10 DECaLS to compare a supervised ResNet-18 baseline against a SimCLR-pretrained encoder under limited-label fine-tuning.
+GalaxySSL is a local research project for studying self-supervised representation learning on galaxy morphology images. It uses Galaxy10 DECaLS to compare supervised baselines against SimCLR-pretrained encoders under limited-label fine-tuning.
 
 The central question is:
 
@@ -14,6 +14,7 @@ GalaxySSL is designed as a compact experimental pipeline, not a production class
 
 - supervised baseline training from scratch
 - SimCLR self-supervised pretraining without labels
+- ResNet and compact Vision Transformer encoder families
 - fine-tuning with configurable label fractions
 - frozen-encoder linear probing
 - label-efficiency comparison
@@ -99,6 +100,14 @@ Recommended comparisons:
 | SimCLR linear probe | SimCLR | Frozen | 10%, 25%, 100% |
 | SimCLR fine-tune | SimCLR | Trainable | 10%, 25%, 100% |
 
+Recommended encoder families:
+
+| Model | Description | Notes |
+| --- | --- | --- |
+| `resnet18` | Convolutional baseline | Default and fastest baseline |
+| `resnet34` | Deeper convolutional baseline | Useful capacity ablation |
+| `compact_vit` | Local Vision Transformer | No pretrained weights, configurable patch size/depth/heads |
+
 Primary metrics:
 
 - test accuracy
@@ -133,6 +142,16 @@ Regularization defaults are selected to reduce overfitting:
 - cosine learning-rate schedule with `--min-lr 1e-5`
 - early stopping patience `8`
 
+Transformer-specific controls:
+
+- `--model compact_vit`
+- `--patch-size 16`
+- `--vit-dim 192`
+- `--vit-depth 6`
+- `--vit-heads 6`
+- `--vit-mlp-ratio 4.0`
+- `--vit-dropout 0.1`
+
 ## Reproducible Pipeline
 
 Run commands one at a time.
@@ -145,10 +164,22 @@ python train.py supervised --epochs 60 --label-frac 0.25 --balanced --amp --tta
 python train.py supervised --epochs 80 --label-frac 1.0 --amp --tta
 ```
 
+Transformer baseline:
+
+```powershell
+python train.py supervised --model compact_vit --epochs 80 --label-frac 1.0 --batch-size 32 --amp --tta
+```
+
 ### 2. SimCLR Pretraining
 
 ```powershell
 python train.py simclr --epochs 100 --batch-size 64 --amp
+```
+
+Transformer SimCLR pretraining:
+
+```powershell
+python train.py simclr --model compact_vit --epochs 150 --batch-size 64 --amp
 ```
 
 ### 3. Linear Probes
@@ -159,12 +190,25 @@ python train.py finetune --epochs 40 --label-frac 0.25 --freeze-encoder --balanc
 python train.py finetune --epochs 60 --label-frac 1.0 --freeze-encoder --amp --tta
 ```
 
+Transformer linear probe:
+
+```powershell
+python train.py finetune --model compact_vit --epochs 60 --label-frac 0.1 --freeze-encoder --balanced --amp --tta
+```
+
 ### 4. SimCLR Fine-Tuning
 
 ```powershell
 python train.py finetune --epochs 60 --label-frac 0.1 --balanced --amp --tta
 python train.py finetune --epochs 60 --label-frac 0.25 --balanced --amp --tta
 python train.py finetune --epochs 80 --label-frac 1.0 --amp --tta
+```
+
+Transformer fine-tuning:
+
+```powershell
+python train.py finetune --model compact_vit --epochs 80 --label-frac 0.1 --balanced --amp --tta
+python train.py finetune --model compact_vit --epochs 100 --label-frac 1.0 --amp --tta
 ```
 
 ### 5. Compare Results
@@ -199,6 +243,12 @@ Single image:
 
 ```powershell
 python train.py infer --model-checkpoint outputs/checkpoints/finetune_frac_1.pt --input path\to\galaxy.jpg --amp --tta
+```
+
+For transformer checkpoints, model configuration is read from the checkpoint metadata:
+
+```powershell
+python train.py infer --model-checkpoint outputs/checkpoints/finetune_compact_vit_frac_1.pt --input path\to\galaxy.jpg --amp --tta
 ```
 
 Folder:

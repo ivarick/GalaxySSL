@@ -6,11 +6,14 @@ This document defines the default GalaxySSL experiment protocol.
 
 Evaluate whether self-supervised SimCLR pretraining improves galaxy morphology classification when labeled data is limited.
 
+The protocol also supports architecture ablations between convolutional encoders and compact transformer encoders.
+
 ## Hypotheses
 
 1. SimCLR-pretrained models should outperform randomly initialized supervised baselines at low label fractions.
 2. Linear probing should reveal whether the encoder has learned morphology-relevant representations before full fine-tuning.
 3. Embedding neighborhoods should group visually similar galaxy morphologies more consistently after self-supervised pretraining.
+4. Compact Vision Transformers may benefit more from self-supervised pretraining than from low-label supervised training from scratch.
 
 ## Dataset Split
 
@@ -40,6 +43,12 @@ Run the following experiment families for each label fraction:
 - SimCLR frozen linear probe
 - SimCLR fine-tuning
 
+Run these families for each selected encoder:
+
+- `resnet18`
+- `resnet34` when a deeper convolutional baseline is needed
+- `compact_vit` for a local Vision Transformer ablation
+
 Recommended label fractions:
 
 ```text
@@ -50,6 +59,7 @@ Recommended label fractions:
 
 Report:
 
+- model family
 - best validation accuracy
 - test accuracy
 - macro F1
@@ -70,5 +80,6 @@ The retrieval figure should be interpreted visually: query galaxies should retri
 
 - Do not report guessed or expected metrics.
 - Report the random seed and label fraction for every run.
+- Report the encoder architecture for every run.
 - Prefer comparing runs generated from the same split seed.
 - Keep failed or interrupted runs out of final tables unless explicitly discussed.
